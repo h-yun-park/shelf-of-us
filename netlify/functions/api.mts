@@ -42,6 +42,8 @@ async function mutate<T, R>(key: string, init: T, fn: (doc: T) => R): Promise<R>
   }
   throw new Fail(409, "동시에 저장하다 겹쳤어요. 한 번만 다시 눌러 주세요.")
 }
+/** Thickness and colour of a drawn spine, for books that have no spine picture. */
+const look = (x: any) => ({ t: num(x.t, 0.01, 0.6), color: /^#[0-9a-f]{6}$/.test(x.color) ? x.color as string : undefined })
 const shelf = (w: Who) => read<Book[]>(`books/${w}`, [])
 const editShelf = <R,>(w: Who, fn: (b: Book[]) => R) => mutate<Book[], R>(`books/${w}`, [], fn)
 const editReqs = <R,>(fn: (r: Req[]) => R) => mutate<Req[], R>("requests", [], fn)
@@ -90,19 +92,33 @@ function fields(body: any) {
   return { title, author: text(body.author, 80), publisher: text(body.publisher, 60) }
 }
 
-async function search(q: string) {
+const PRINTED = ["도서", "외서", "외국도서", "직수입양서", "직수입일서"] // how YES24 labels paper books
+function writer(v: unknown) {
+  const a = String(v ?? "").split("/")[0].replace(/\s*\(.*?\)/g, "").replace(/\s*(공저|원저|저|글|지음|편|편저)$/, "").trim()
+  const flip = a.match(/^([^,가-힣]+), ([^,가-힣]+)$/) // "Miller, Arthur"
+  return flip ? `${flip[2]} ${flip[1]}` : a
+}
+async function yes24(query: string, category: "ALL" | "BOOK" | "FOREIGN") {
   const key = Netlify.env.get("YES24_API_KEY")
   if (!key) throw new Fail(503, "예스24 검색 키가 아직 없어요. 직접 입력으로 추가할 수 있어요.")
   const u = new URL("https://apis.yes24.com/v1/goods/itemList")
-  u.search = new URLSearchParams({ query: q, category: "ALL", sort: "RELATION", pageSize: "30" }).toString()
+  u.search = new URLSearchParams({ query, category, sort: "RELATION", pageSize: "30" }).toString()
   const res = await fetch(u, { headers: { "X-Api-Key": key } })
   if (res.status === 404) return []
   if (!res.ok) throw new Fail(502, "예스24가 응답하지 않아요. 잠시 후 다시 검색해 주세요.")
   const items: any[] = (await res.json()).data?.items ?? []
-  return items.filter((i) => i.goodsType === "도서" || i.goodsType === "외국도서").slice(0, 16).map((i) => ({
-    yes24: i.itemId, title: i.title, publisher: i.publisher, year: String(i.publishDate ?? "").slice(0, 4),
-    author: String(i.author ?? "").split("/")[0].replace(/\s*(공저|원저|저|글|지음|편|편저)$/, "").trim(),
-  }))
+  return items.filter((i) => PRINTED.includes(i.goodsType)).map((i) => ({
+    yes24: i.itemId, title: i.title, publisher: i.publisher, year: String(i.publishDate ?? "").slice(0, 4), author: writer(i.author) }))
+}
+async function search(q: string) {
+  const isbn = q.replace(/[\s-]/g, "")
+  if (/^(\d{13}|\d{9}[\dXx])$/.test(isbn)) return yes24(isbn, "ALL")
+  if (/[가-힣]/.test(q)) {
+    const books = await yes24(q, "BOOK")
+    return (books.length ? books : await yes24(q, "FOREIGN")).slice(0, 18)
+  }
+  const [foreign, korean] = await Promise.all([yes24(q, "FOREIGN"), yes24(q, "BOOK")]) // an English title may be a translation too
+  return [...foreign.slice(0, 18), ...korean.slice(0, 6)]
 }
 
 async function route(req: Request): Promise<unknown> {
@@ -132,14 +148,14 @@ async function route(req: Request): Promise<unknown> {
     return q ? await search(q) : []
   }
   if (at === "POST books" && !b) {
-    const book: Book = { id: uid(), ...fields(body), yes24: num(body.yes24, 1, 1e12), r: num(body.r, 0.01, 0.6), h: 200 + Math.floor(Math.random() * 28) }
+    const book: Book = { id: uid(), ...fields(body), yes24: num(body.yes24, 1, 1e12), r: num(body.r, 0.01, 0.6), ...look(body), h: num(body.h, 100, 320) ?? 200 + Math.floor(Math.random() * 28) }
     await editShelf(me, (s) => { if (s.length >= 2000) throw new Fail(400, "책장이 꽉 찼어요."); s.push(book) })
     return book
   }
   // One-time import of a photographed shelf; refuses once the shelf has anything on it.
   if (at === "POST import") {
     const list = (Array.isArray(body.books) ? body.books : []).slice(0, 500).map((x: any): Book => ({
-      id: uid(), ...fields(x), yes24: num(x.yes24, 1, 1e12), r: num(x.r, 0.01, 0.6), t: num(x.t, 0.01, 0.6), h: num(x.h, 100, 320), color: /^#[0-9a-f]{6}$/.test(x.color) ? x.color : undefined }))
+      id: uid(), ...fields(x), yes24: num(x.yes24, 1, 1e12), r: num(x.r, 0.01, 0.6), ...look(x), h: num(x.h, 100, 320) }))
     await editShelf(me, (s) => { if (s.length) throw new Fail(409, "이미 책이 있는 책장이에요."); s.push(...list) })
     return { added: list.length }
   }
@@ -191,6 +207,7 @@ async function route(req: Request): Promise<unknown> {
       await editShelf(me, (s) => {
         const x = s.find((x) => x.id === b); if (!x) return
         Object.assign(x, next); if (typeof body.off === "boolean") x.off = body.off || undefined
+        if (num(body.yes24, 1, 1e12)) { x.yes24 = body.yes24; x.r = num(body.r, 0.01, 0.6) }
       })
       if (body.off === true) await editReqs((rs) => { for (const r of rs) if (r.book === b && r.status === "pending") r.status = "declined" })
       return { ok: true }

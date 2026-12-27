@@ -5,9 +5,9 @@ const root = path.resolve(import.meta.dirname, ".."), dir = process.env.BLOBS_DI
 const { port: bp } = await new BlobsServer({ directory: dir, token: "t" }).start()
 process.env.NETLIFY_BLOBS_CONTEXT = Buffer.from(JSON.stringify({ edgeURL: `http://localhost:${bp}`, uncachedEdgeURL: `http://localhost:${bp}`, siteID: "local", token: "t" })).toString("base64")
 globalThis.Netlify = { env: { get: (k) => process.env[k] } }
-const out = path.join(root, "node_modules/.cache/api.mjs")
+const out = path.join(root, `node_modules/.cache/api-${process.env.PORT ?? 8888}.mjs`)
 await build({ entryPoints: [path.join(root, "netlify/functions/api.mts")], bundle: true, platform: "node", format: "esm", outfile: out, external: ["@netlify/blobs"] })
-const api = (await import(out)).default, T = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".txt": "text/plain" }
+const api = (await import(out)).default, T = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".txt": "text/plain", ".wasm": "application/wasm" }
 const port = +(process.env.PORT ?? 8888)
 http.createServer(async (q, s) => {
   if (q.url.startsWith("/api/")) {

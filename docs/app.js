@@ -85,7 +85,7 @@ function cover(b, size) {
   const im = h("img", { src: img(b.yes24, "cover"), alt: "" })
   im.onload = () => {
     if (isBlank(im)) return im.replaceWith(plain())
-    if (size) { const big = new Image(); big.onload = () => { im.onload = null; im.src = big.src }; big.src = img(b.yes24, "cover", size); size = null } // sharp version once it arrives
+    if (size) { const big = new Image(); big.onload = () => { if (Math.abs(big.naturalWidth / big.naturalHeight / (im.naturalWidth / im.naturalHeight) - 1) > .04) return; im.onload = null; im.src = big.src }; big.src = img(b.yes24, "cover", size); size = null } // sharp version once it arrives; YES24 sometimes keeps another book's picture there, which shows in its shape
   }
   im.onerror = () => im.replaceWith(plain())
   box.append(im); return box
@@ -194,7 +194,7 @@ function hidePeek() { clearTimeout(peekTimer); peekTimer = setTimeout(() => peek
 /* ---------- dialogs ---------- */
 function open(drawFn) { view = { draw: drawFn }; drawFn(); if (!dlg.open) dlg.showModal(); dlg.scrollTop = 0 }
 const closeBtn = () => h("button", { class: "x", "aria-label": "닫기", onclick: () => dlg.close() }, "×")
-dlg.addEventListener("close", () => { view = null; dlg.replaceChildren() })
+dlg.addEventListener("close", () => { stopCam(); view = null; dlg.replaceChildren() })
 dlg.addEventListener("click", (e) => { if (e.target === dlg) { const r = dlg.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dlg.close() } })
 const post = (path, body) => () => api("POST", path, body ?? {})
 
@@ -319,11 +319,64 @@ function openDay(date, adding = false) {
   })
 }
 
+/* ---------- barcode ---------- */
+let stopCam = () => {}, reader
+/** The barcode reader is about 1 MB, so it loads only when someone scans. */
+const loadReader = () => reader ??= new Promise((ok, no) => {
+  const s = h("script", { src: "vendor/zxing.js", onload: () => { ZXingWASM.prepareZXingModule({ overrides: { locateFile: (f) => new URL(`vendor/${f}`, document.baseURI).href } }); ok(ZXingWASM) }, onerror: () => { reader = null; s.remove(); no(new Error("바코드 기능을 불러오지 못했어요.")) } })
+  document.head.append(s)
+})
+async function readIsbn(src, w, hgt, max) {
+  const k = Math.min(1, max / Math.max(w, hgt)), c = h("canvas", { width: Math.round(w * k), height: Math.round(hgt * k) }), g = c.getContext("2d", { willReadFrequently: true })
+  g.drawImage(src, 0, 0, c.width, c.height)
+  const codes = await (await loadReader()).readBarcodes(g.getImageData(0, 0, c.width, c.height), { formats: ["EAN13"], tryHarder: true, maxNumberOfSymbols: 4 })
+  return codes.map((x) => x.text).find((t) => /^97[89]\d{10}$/.test(t))
+}
+/** `skip`: the ISBN just handled. The camera ignores it for a few seconds, so a book still in view does not pop up again. */
+function scanner(found, back, skip) {
+  const until = Date.now() + 5000
+  const video = h("video", { muted: true, playsinline: true, "aria-label": "카메라 화면" }), msg = h("p", { class: "hint", role: "status" }, "카메라를 켜는 중이에요.")
+  video.muted = true
+  let on = true, stream
+  stopCam = () => { on = false; stream?.getTracks().forEach((t) => t.stop()); stopCam = () => {} }
+  const hit = (isbn) => { stopCam(); navigator.vibrate?.(60); found(isbn) }
+  const file = h("input", { type: "file", accept: "image/*", onchange: async () => {
+    const f = file.files[0]; if (!f) return
+    msg.textContent = "사진에서 바코드를 찾는 중이에요."
+    const im = new Image(), url = URL.createObjectURL(f)
+    try { im.src = url; await im.decode(); const isbn = await readIsbn(im, im.naturalWidth, im.naturalHeight, 2400); if (isbn) return hit(isbn); msg.textContent = "바코드를 못 찾았어요. 978로 시작하는 바코드가 크고 또렷하게 나온 사진으로 해 주세요." }
+    catch (e) { msg.textContent = e.message?.includes("바코드") ? e.message : "이 사진은 열 수 없어요. JPG나 PNG로 올려 주세요." }
+    finally { URL.revokeObjectURL(url); file.value = "" }
+  } })
+  ;(async () => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw 0
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } } })
+      if (!on) return stream.getTracks().forEach((t) => t.stop())
+      video.srcObject = stream; await video.play(); video.parentElement.classList.add("live"); await loadReader()
+      msg.textContent = "책 뒷면의 978로 시작하는 바코드를 비춰 주세요."
+    } catch (e) { if (on) msg.textContent = e?.message?.includes("바코드") ? e.message : "카메라를 쓸 수 없어요. 바코드 사진을 올려 주세요."; return }
+    while (on) {
+      const isbn = video.videoWidth ? await readIsbn(video, video.videoWidth, video.videoHeight, 1280).catch(() => null) : null
+      if (isbn && on && (isbn !== skip || Date.now() > until)) return hit(isbn)
+      await new Promise((r) => setTimeout(r, 180))
+    }
+  })()
+  return h("div", { class: "scan" }, h("div", { class: "cam" }, video), msg, h("div", { class: "btns" }, h("label", { class: "btn" }, "사진 올리기", file), h("button", { class: "btn line", onclick: () => { stopCam(); back() } }, "제목으로 찾기")))
+}
+
 function openAdd() {
-  let q = "", hits = null, pick = null, busy = false, note = "", turn = 0
+  let scan = false, q = "", hits = null, pick = null, busy = false, note = "", turn = 0
+  const byIsbn = async (isbn) => {
+    q = isbn; await run()
+    if (view?.draw !== draw2) return
+    if (hits?.length) { pick = { ...hits[0], scan: isbn }; scan = false; hits = null; q = "" }
+    else if (hits) { scan = false; note ||= "예스24에 없는 책이에요. 직접 입력해 주세요." }
+    draw2()
+  }
   const run = async () => {
     const mine = ++turn; busy = true; note = ""; draw2()
-    try { const r = await api("GET", `search?q=${encodeURIComponent(q)}`); if (mine !== turn) return; hits = r; if (!r.length) note = "찾는 책이 없어요. 제목을 줄여 보거나 직접 입력해 주세요." }
+    try { const r = await api("GET", `search?q=${encodeURIComponent(q)}`); if (mine !== turn) return; hits = r; if (!r.length) note = /^[\d\s-]+$/.test(q) ? "예스24에 없는 ISBN이에요. 직접 입력해 주세요." : "찾는 책이 없어요. 제목을 줄여 보거나 직접 입력해 주세요." }
     catch (e) { if (mine !== turn) return; hits = []; note = e.message }
     busy = false; draw2()
   }
@@ -331,19 +384,24 @@ function openAdd() {
   open(draw2 = function () {
     if (view?.draw !== draw2) return
     dlg.setAttribute("aria-label", "책 추가")
+    if (scan) {
+      if (dlg.querySelector(".scan")) return // keep the camera running
+      return dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, "바코드 찍기"), scanner((isbn) => { scan = false; dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, "책을 찾는 중이에요."), h("p", { class: "hint" }, `ISBN ${isbn}`))); byIsbn(isbn) }, () => { scan = false; draw2() }, scan)))
+    }
     if (pick) {
       const chosen = pick, side = pick.yes24 ? h("img", { src: img(pick.yes24, "side"), alt: "책등" }) : null
       if (side) side.onload = () => { if (isBlank(side)) { side.remove(); chosen.r = undefined } else chosen.r = +(side.naturalWidth / side.naturalHeight).toFixed(4) }
       const form = bookForm(pick, "내 책장에 꽂기", async (v, btn) => {
-        if (await act(btn, () => api("POST", "books", { ...v, yes24: pick.yes24, r: pick.r }), `《${v.title}》 책을 꽂았어요.`)) { pick = null; q = ""; hits = null; draw2(); $("#q")?.focus() }
-      }, () => { pick = null; draw2() })
+        if (await act(btn, () => api("POST", "books", { ...v, yes24: pick.yes24, r: pick.r }), `《${v.title}》 책을 꽂았어요.`)) { scan = pick.scan ?? false; pick = null; q = ""; hits = null; draw2(); $("#q")?.focus() }
+      }, () => { scan = pick.scan ?? false; pick = null; draw2() })
       return dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, pick.yes24 ? "이 책이 맞나요?" : "직접 입력"),
         pick.yes24 ? h("div", { class: "confirm" }, h("div", { class: "duo" }, side, h("img", { src: img(pick.yes24, "cover"), alt: "표지" })), form) : form))
     }
     const focus = document.activeElement?.id === "q"
-    const input = h("input", { id: "q", class: "field", type: "search", placeholder: "제목이나 작가", "aria-label": "책 검색", autocomplete: "off" }); input.value = q; input.oninput = () => { q = input.value }
+    const input = h("input", { id: "q", class: "field", type: "search", placeholder: "제목, 작가, ISBN", "aria-label": "책 검색", autocomplete: "off" }); input.value = q; input.oninput = () => { q = input.value }
     dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, "책 추가"),
       h("form", { class: "write", onsubmit: (e) => { e.preventDefault(); if (q.trim()) run() } }, input, h("button", { class: "btn", disabled: busy }, busy ? "찾는 중" : "검색")),
+      h("button", { class: "btn line", style: { "margin-top": "12px" }, onclick: () => { scan = true; draw2() } }, "바코드 찍기"),
       note ? h("p", { class: "hint", style: { "margin-top": "14px" }, role: "status" }, note) : null,
       h("ul", { class: "hits" }, (hits ?? []).map((x) => h("li", {}, h("button", { onclick: () => { pick = { ...x }; draw2() } }, h("img", { src: img(x.yes24, "cover", "M"), alt: "", loading: "lazy" }), h("span", {}, h("b", {}, x.title), [x.author, x.publisher, x.year].filter(Boolean).join(", ")))))),
       h("button", { class: "link", style: { "margin-top": "10px" }, onclick: () => { pick = { title: q.trim() }; draw2() } }, "직접 입력하기")))
