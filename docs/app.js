@@ -121,7 +121,9 @@ async function load() {
   if (view && dlg.open && !dlg.querySelector(".edit")) view.draw() // never wipe a form someone is typing in
 }
 const mm = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mm"))
-const wide = (b, k) => Math.max(11, Math.round((b.h ?? 212) * (b.r ?? b.t ?? .09) * k))
+const isZmanz = (b) => plain(b.publisher) === "지만지드라마"
+const thick = (b) => b.r ?? b.t ?? (isZmanz(b) ? .045 : .09) // spine width as a share of its height
+const wide = (b, k) => Math.max(11, Math.round((b.h ?? 212) * thick(b) * k))
 const plain = (t) => (t ?? "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
 const seriesOf = (b) => { const m = (b.series ?? "").match(/^(.*?)\s*(\d*)$/); return { name: plain(m[1]), no: m[2] ? +m[2] : Infinity } }
 const houseOf = (b) => { const p = plain(b.publisher).replace(/출판사$/, ""); return p.startsWith("penguin") ? "penguin" : p }
@@ -153,7 +155,7 @@ const draw1 = (tag, attrs, ...kids) => { const e = document.createElementNS("htt
 /** Minumsa World Literature spine, drawn after the real ones, for books YES24 has no spine picture of. 1000 units tall. */
 function minumsa(b) {
   if (!document.getElementById("myeongjo")) document.head.append(h("link", { id: "myeongjo", rel: "stylesheet", href: "https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/400.css" }))
-  const W = Math.max(45, Math.round(1000 * (b.r ?? b.t ?? .09))), mid = W / 2, no = seriesOf(b).no, color = b.color ?? ["#1d5c56", "#8c2433", "#2f4a8a", "#6b3a7d", "#a0522d", "#3f6b3a"][no % 6]
+  const W = Math.max(45, Math.round(1000 * thick(b))), mid = W / 2, no = seriesOf(b).no, color = b.color ?? ["#1d5c56", "#8c2433", "#2f4a8a", "#6b3a7d", "#a0522d", "#3f6b3a"][no % 6]
   const col = (t, y, size, step, attrs) => { const g = draw1("g", { "font-size": size, "text-anchor": "middle", fill: "#fff", ...attrs }); for (const c of t) { if (c === " ") { y += step * .45; continue } g.append(draw1("text", { x: mid, y: y + size * .88 }, c)); y += step } return [g, y] }
   const n = [...b.title].length + [...b.author].length * .7, z = Math.min(1, 19 / n)
   const [title, y1] = col(b.title, 268, 35 * z, 34 * z, { "font-family": "'Nanum Myeongjo',AppleMyungjo,'Noto Serif KR',Batang,serif" })
@@ -168,8 +170,18 @@ function minumsa(b) {
     draw1("g", { "text-anchor": "middle", fill: "#15171a" }, draw1("text", { x: mid, y: 38, "font-size": 25 * small, "font-weight": 700, "font-family": "Georgia,serif" }, no), ...top, draw1("text", { x: mid, y: 950, "font-size": Math.min(23, W * .34), "font-weight": 800 }, "민음사")),
     draw1("rect", { y: 155, width: W, height: 95, fill: "#33363a" }), face, draw1("rect", { y: 250, width: W, height: y2 - 250 + 24, fill: color }), title, author)
 }
+/** ZMANZ Drama spine, drawn after the real ones. The lettering lies on its side, so x runs down the spine. */
+function zmanz(b) {
+  const W = Math.max(55, Math.round(1000 * thick(b))), mid = W / 2, z = Math.min(1, 42 / ([...b.title].length * 1.4 + [...b.author].length))
+  return draw1("svg", { class: "drawn", viewBox: `0 0 ${W} 1000`, preserveAspectRatio: "none", "aria-hidden": "true" },
+    draw1("rect", { width: W, height: 1000, fill: "#e692b4" }),
+    draw1("g", { transform: `translate(${W} 0) rotate(90)`, fill: "#0c0a0b" },
+      draw1("text", { x: 40, y: mid - 2.5, "font-size": 15.5, "font-weight": 800 }, "ZMANZ"), draw1("text", { x: 40, y: mid + 13.5, "font-size": 15.5, "font-weight": 800 }, "DRAMA"),
+      draw1("text", { x: 139, y: mid + 9 * z, "font-size": 27 * z, "font-weight": 750, "letter-spacing": "-.04em" }, b.title, draw1("tspan", { dx: 9, dy: -5 * z, "font-size": 17 * z, "font-weight": 300, "letter-spacing": "-.01em" }, b.author)),
+      draw1("path", { transform: `translate(945 ${mid - 12})`, d: "M0 0h5v5h5V0h6v10h-2l2 3-4 4 4 4-3 3-6-5H5v5H0z" })))
+}
 function spineFace(b, w) {
-  const text = () => b.yes24 && isMinumsa(b) ? minumsa(b) : h("span", { class: "txt", style: { ...paint(b), "font-size": Math.max(9, Math.min(13, w * .5)) + "px" } }, h("b", {}, b.title), w > 17 && b.author ? h("i", {}, b.author) : null)
+  const text = () => b.yes24 && isMinumsa(b) ? minumsa(b) : isZmanz(b) ? zmanz(b) : h("span", { class: "txt", style: { ...paint(b), "font-size": Math.max(9, Math.min(13, w * .5)) + "px" } }, h("b", {}, b.title), w > 17 && b.author ? h("i", {}, b.author) : null)
   if (!b.yes24 || !b.r) return text()
   const im = h("img", { src: img(b.yes24, "side"), alt: "", loading: "lazy", decoding: "async" })
   im.onerror = () => im.replaceWith(text()); im.onload = () => { if (isBlank(im)) im.replaceWith(text()) }
@@ -295,7 +307,7 @@ function openBook(id) {
     // Keep the turning book in place while the text beside it changes.
     const kind = `${b.title}${b.yes24}${!!b.off}`
     if (stage?.kind !== kind) {
-      const d = Math.max(8, Math.round(280 * (b.r ?? b.t ?? .09)))
+      const d = Math.max(8, Math.round(280 * thick(b)))
       stage = h("div", { class: `stage${b.off ? " off-look" : ""}` }, h("div", { class: "book", style: { "--d": d + "px", ...paint(b) } }, h("div", { class: "side" }, spineFace(b, d)), cover(b, "XL"))); stage.kind = kind
     }
     const body = editing ? bookForm(b, "저장", async (v, btn) => { if (await act(btn, () => api("PATCH", `books/${id}`, v), "저장했어요.")) { editing = false; redraw() } }, () => { editing = false; redraw() })

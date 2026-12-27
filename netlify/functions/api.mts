@@ -230,6 +230,7 @@ async function route(req: Request): Promise<unknown> {
         if (typeof body.series === "string") x.series = text(body.series, 60) || undefined
         if (look(body).color) x.color = body.color
         x.h = num(body.h, 100, 320) ?? x.h
+        x.t = look(body).t ?? x.t
       })
       if (body.off === true) await editReqs((rs) => { for (const r of rs) if (r.book === b && r.status === "pending") r.status = "declined" })
       return { ok: true }
