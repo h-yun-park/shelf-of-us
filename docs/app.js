@@ -127,10 +127,10 @@ const wide = (b, k) => Math.max(11, Math.round((b.h ?? 212) * thick(b) * k))
 const plain = (t) => (t ?? "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
 const seriesOf = (b) => { const m = (b.series ?? "").match(/^(.*?)\s*(\d*)$/); return { name: plain(m[1]), no: m[2] ? +m[2] : Infinity } }
 const houseOf = (b) => { const p = plain(b.publisher).replace(/출판사$/, ""); return p.startsWith("penguin") ? "penguin" : p }
-/** Group key "publisher/series" of a book, or "". A series named after its author takes in all of that author's books. */
+/** Group key "publisher/series" of a book, or "". A series named after its author or publisher takes in all of their books. */
 function sorter(all) {
   const known = new Set(all.filter((b) => seriesOf(b).name).map((b) => `${houseOf(b)}/${seriesOf(b).name}`))
-  return (b) => { const n = seriesOf(b).name, a = `${houseOf(b)}/${plain(b.author)}`; return n ? `${houseOf(b)}/${n}` : known.has(a) ? a : "" }
+  return (b) => { const n = seriesOf(b).name, a = `${houseOf(b)}/${plain(b.author)}`; const own = `${houseOf(b)}/${houseOf(b)}`; return n ? `${houseOf(b)}/${n}` : known.has(own) ? own : known.has(a) ? a : "" }
 }
 const groupBy = (list, key) => { const m = new Map(); for (const b of list) { const k = key(b); m.has(k) ? m.get(k).push(b) : m.set(k, [b]) } return m }
 /** Shelf order: books of one publisher stand together, its series first and by number, then the rest by author. */
@@ -164,7 +164,7 @@ function minumsa(b) {
   // The author's portrait: taken from another volume's spine if one stands on any shelf here, else from this book's cover.
   const kin = S.people.flatMap((p) => p.books).find((x) => x.r && x.yes24 && isMinumsa(x) && plain(x.author) === plain(b.author)), kw = kin && 1000 * kin.r
   const face = draw1("svg", { x: 0, y: 155, width: W, height: 95, viewBox: kin ? `0 167 ${kw} 82` : "26 3 54 54", preserveAspectRatio: "xMidYMid slice" },
-    kin ? draw1("image", { href: img(kin.yes24, "side", "XL"), width: kw, height: 1000, preserveAspectRatio: "none" }) : draw1("image", { href: img(b.yes24, "cover"), width: 100, height: 150, preserveAspectRatio: "none", style: "filter:grayscale(1)" }))
+    kin ? draw1("image", { href: img(kin.yes24, "side", "XL"), width: kw, height: 1000, preserveAspectRatio: "none" }) : !b.yes24 ? "" : draw1("image", { href: img(b.yes24, "cover"), width: 100, height: 150, preserveAspectRatio: "none", style: "filter:grayscale(1)" }))
   return draw1("svg", { class: "drawn", viewBox: `0 0 ${W} 1000`, preserveAspectRatio: "none", "aria-hidden": "true" },
     draw1("rect", { width: W, height: 1000, fill: "#fbfbfa" }),
     draw1("g", { "text-anchor": "middle", fill: "#15171a" }, draw1("text", { x: mid, y: 38, "font-size": 25 * small, "font-weight": 700, "font-family": "Georgia,serif" }, no), ...top, draw1("text", { x: mid, y: 950, "font-size": Math.min(23, W * .34), "font-weight": 800 }, "민음사")),
@@ -181,7 +181,7 @@ function zmanz(b) {
       draw1("path", { transform: `translate(945 ${mid - 12})`, d: "M0 0h5v5h5V0h6v10h-2l2 3-4 4 4 4-3 3-6-5H5v5H0z" })))
 }
 function spineFace(b, w) {
-  const text = () => b.yes24 && isMinumsa(b) ? minumsa(b) : isZmanz(b) ? zmanz(b) : h("span", { class: "txt", style: { ...paint(b), "font-size": Math.max(9, Math.min(13, w * .5)) + "px" } }, h("b", {}, b.title), w > 17 && b.author ? h("i", {}, b.author) : null)
+  const text = () => isMinumsa(b) ? minumsa(b) : isZmanz(b) ? zmanz(b) : h("span", { class: "txt", style: { ...paint(b), "font-size": Math.max(9, Math.min(13, w * .5)) + "px" } }, h("b", {}, b.title), w > 17 && b.author ? h("i", {}, b.author) : null)
   if (!b.yes24 || !b.r) return text()
   const im = h("img", { src: img(b.yes24, "side"), alt: "", loading: "lazy", decoding: "async" })
   im.onerror = () => im.replaceWith(text()); im.onload = () => { if (isBlank(im)) im.replaceWith(text()) }
@@ -310,7 +310,7 @@ function openBook(id) {
       const d = Math.max(8, Math.round(280 * thick(b)))
       stage = h("div", { class: `stage${b.off ? " off-look" : ""}` }, h("div", { class: "book", style: { "--d": d + "px", ...paint(b) } }, h("div", { class: "side" }, spineFace(b, d)), cover(b, "XL"))); stage.kind = kind
     }
-    const body = editing ? bookForm(b, "저장", async (v, btn) => { if (await act(btn, () => api("PATCH", `books/${id}`, v), "저장했어요.")) { editing = false; redraw() } }, () => { editing = false; redraw() })
+    const body = editing ? bookForm(b, "저장", async (v, btn) => { if (await act(btn, () => api("PATCH", `books/${id}`, houseOf(v) === houseOf(b) ? v : { ...v, h: tall(v.publisher) }), "저장했어요.")) { editing = false; redraw() } }, () => { editing = false; redraw() })
       : [h("div", {}, h("h2", {}, b.title), h("p", { class: "meta" }, [b.author, b.publisher].filter(Boolean).join(", ")), h("p", { class: "meta" }, tag(p.key), " 책장",
           b.yes24 ? [" · ", h("a", { href: `https://www.yes24.com/product/goods/${b.yes24}`, target: "_blank", rel: "noopener" }, "예스24에서 보기")] : null)), ...acts, owner, says]
     dlg.replaceChildren(closeBtn(), h("div", { class: "detail" }, stage, h("div", { class: "info" }, body)))
@@ -321,7 +321,7 @@ function bookForm(b, label, save, cancel) {
   const f = (k, t, req, hint = "") => h("label", {}, t, Object.assign(h("input", { class: "field", name: k, required: req, maxlength: 120, placeholder: hint, autocomplete: "off" }), { value: b[k] ?? "" }))
   const btn = h("button", { class: "btn" }, label)
   return h("form", { class: "edit", onsubmit: (e) => { e.preventDefault(); save(Object.fromEntries(new FormData(e.target)), btn) } },
-    f("title", "제목", true), f("author", "작가"), f("publisher", "출판사"), f("series", "시리즈와 번호", false, b.id || !b.yes24 ? "세계문학전집 174" : "비워 두면 자동으로 찾아요"), h("div", { class: "btns" }, btn, h("button", { type: "button", class: "btn line", onclick: cancel }, "취소")))
+    f("title", "제목", true), f("author", "작가"), f("publisher", "출판사"), f("series", "시리즈와 번호", false, b.id ? "세계문학전집 174" : "비워 두면 자동으로 찾아요"), h("div", { class: "btns" }, btn, h("button", { type: "button", class: "btn line", onclick: cancel }, "취소")))
 }
 
 const lentMsg = (r) => (booked(r) ? `${start(r)}에 빌려주기로 했어요.` : `${name(r.by)}에게 빌려줬어요.`)
@@ -425,6 +425,11 @@ function scanner(found, back, skip) {
   return h("div", { class: "scan" }, h("div", { class: "cam" }, video), msg, h("div", { class: "btns" }, h("label", { class: "btn" }, "사진 올리기", file), h("button", { class: "btn line", onclick: () => { stopCam(); back() } }, "제목으로 찾기")))
 }
 
+/** Height for a book of this publisher: what most of its books on our shelves have. Undefined for a new publisher. */
+function tall(publisher) {
+  const house = houseOf({ publisher }), g = house ? S.people.flatMap((p) => p.books).filter((b) => b.h && houseOf(b) === house) : []
+  return [...groupBy(g, (b) => b.h)].sort((a, b) => b[1].length - a[1].length || a[0] - b[0])[0]?.[0]
+}
 /** The same edition on my own shelf: same YES24 product, or, for a book typed in by hand, the same title, author and publisher. */
 function mine(v, yes24) {
   const key = (b) => [b.title, b.author, b.publisher].map((t) => (t ?? "").replace(/\s/g, "").toLowerCase()).join("|")
@@ -463,7 +468,7 @@ function openAdd() {
           asked = true; btn.textContent = "그래도 추가"
           return btn.parentElement.before(h("p", { class: "twice", role: "alert" }, h("b", {}, "이미 책장에 있는 책이에요."), " 그래도 추가할까요?"))
         }
-        if (await act(btn, () => api("POST", "books", { ...v, yes24: pick.yes24, r: pick.r }), `《${v.title}》 책을 꽂았어요.`)) { scan = pick.scan ?? false; pick = null; q = ""; hits = null; draw2(); $("#q")?.focus() }
+        if (await act(btn, () => api("POST", "books", { ...v, h: tall(v.publisher), yes24: pick.yes24, r: pick.r }), `《${v.title}》 책을 꽂았어요.`)) { scan = pick.scan ?? false; pick = null; q = ""; hits = null; draw2(); $("#q")?.focus() }
       }, () => { scan = pick.scan ?? false; pick = null; draw2() })
       return dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, pick.yes24 ? "이 책이 맞나요?" : "직접 입력"),
         pick.yes24 ? h("div", { class: "confirm" }, h("div", { class: "duo" }, side, h("img", { src: img(pick.yes24, "cover"), alt: "표지" })), form) : form))

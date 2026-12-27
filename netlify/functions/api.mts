@@ -167,7 +167,7 @@ async function route(req: Request): Promise<unknown> {
   }
   if (at === "POST books" && !b) {
     const book: Book = { id: uid(), ...fields(body), yes24: num(body.yes24, 1, 1e12), r: num(body.r, 0.01, 0.6), ...look(body), h: num(body.h, 100, 320) ?? 200 + Math.floor(Math.random() * 28) }
-    if (book.yes24 && !book.series) book.series = await seriesOf(book.title, book.publisher).catch(() => undefined)
+    if (!book.series) book.series = await seriesOf(book.title, book.publisher).catch(() => undefined)
     await editShelf(me, (s) => { if (s.length >= 2000) throw new Fail(400, "책장이 꽉 찼어요."); s.push(book) })
     return book
   }
