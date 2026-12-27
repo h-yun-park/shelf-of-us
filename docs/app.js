@@ -122,7 +122,10 @@ async function load() {
 }
 const mm = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mm"))
 const isZmanz = (b) => plain(b.publisher) === "지만지드라마"
-const thick = (b) => b.r ?? b.t ?? (isZmanz(b) ? .045 : .09) // spine width as a share of its height
+// The same edition on another shelf, or another volume of the same work, tells what a book itself does not.
+const volume = (b) => plain(b.publisher) + "/" + plain(b.title.replace(/[\s\d]+$/, ""))
+const twins = (b) => S.people.flatMap((p) => p.books).filter((x) => x !== b && ((b.yes24 && x.yes24 === b.yes24) || (/\d$/.test(b.title) && /\d$/.test(x.title) && volume(x) === volume(b)))).sort((x, y) => (y.yes24 === b.yes24) - (x.yes24 === b.yes24) || x.title.localeCompare(y.title, "ko", { numeric: true }))
+const thick = (b) => b.r ?? b.t ?? (isZmanz(b) ? .045 : twins(b).map((x) => x.r ?? x.t).find(Boolean) ?? .09) // spine width as a share of its height
 const wide = (b, k) => Math.max(11, Math.round((b.h ?? 212) * thick(b) * k))
 const plain = (t) => (t ?? "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
 const seriesOf = (b) => { const m = (b.series ?? "").match(/^(.*?)\s*(\d*)$/); return { name: plain(m[1]), no: m[2] ? +m[2] : Infinity } }
@@ -152,10 +155,24 @@ function level(all, setOf) {
 }
 const isMinumsa = (b) => plain(b.publisher) === "민음사" && /^세계문학전집 ?\d+$/.test(b.series ?? "")
 const draw1 = (tag, attrs, ...kids) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.append(...kids); return e }
+/** Colour of a YES24 picture around one point, or undefined where it is blank. Each picture is read once. */
+const tints = new Map()
+function tint(url, x, y) {
+  if (!tints.has(url)) tints.set(url, new Promise((done) => {
+    const im = new Image(); im.crossOrigin = "anonymous"; im.onerror = () => done()
+    im.onload = () => { try {
+      const c = document.createElement("canvas"), g = c.getContext("2d"); c.width = c.height = 1
+      g.drawImage(im, im.naturalWidth * x - 1.5, im.naturalHeight * y - 1.5, 3, 3, 0, 0, 1, 1)
+      const [r, v, b] = g.getImageData(0, 0, 1, 1).data; done(Math.min(r, v, b) > 215 ? undefined : `rgb(${r},${v},${b})`)
+    } catch { done() } }
+    im.src = url
+  }))
+  return tints.get(url)
+}
 /** Minumsa World Literature spine, drawn after the real ones, for books YES24 has no spine picture of. 1000 units tall. */
 function minumsa(b) {
   if (!document.getElementById("myeongjo")) document.head.append(h("link", { id: "myeongjo", rel: "stylesheet", href: "https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/400.css" }))
-  const W = Math.max(45, Math.round(1000 * thick(b))), mid = W / 2, no = seriesOf(b).no, color = b.color ?? ["#1d5c56", "#8c2433", "#2f4a8a", "#6b3a7d", "#a0522d", "#3f6b3a"][no % 6]
+  const W = Math.max(45, Math.round(1000 * thick(b))), mid = W / 2, no = seriesOf(b).no, color = b.color ?? twins(b).map((x) => x.color).find(Boolean) ?? ["#1d5c56", "#8c2433", "#2f4a8a", "#6b3a7d", "#a0522d", "#3f6b3a"][no % 6]
   const col = (t, y, size, step, attrs) => { const g = draw1("g", { "font-size": size, "text-anchor": "middle", fill: "#fff", ...attrs }); for (const c of t) { if (c === " ") { y += step * .45; continue } g.append(draw1("text", { x: mid, y: y + size * .88 }, c)); y += step } return [g, y] }
   const n = [...b.title].length + [...b.author].length * .7, z = Math.min(1, 19 / n)
   const [title, y1] = col(b.title, 268, 35 * z, 34 * z, { "font-family": "'Nanum Myeongjo',AppleMyungjo,'Noto Serif KR',Batang,serif" })
@@ -165,10 +182,13 @@ function minumsa(b) {
   const kin = S.people.flatMap((p) => p.books).find((x) => x.r && x.yes24 && isMinumsa(x) && plain(x.author) === plain(b.author)), kw = kin && 1000 * kin.r
   const face = draw1("svg", { x: 0, y: 155, width: W, height: 95, viewBox: kin ? `0 167 ${kw} 82` : "26 3 54 54", preserveAspectRatio: "xMidYMid slice" },
     kin ? draw1("image", { href: img(kin.yes24, "side", "XL"), width: kw, height: 1000, preserveAspectRatio: "none" }) : !b.yes24 ? "" : draw1("image", { href: img(b.yes24, "cover"), width: 100, height: 150, preserveAspectRatio: "none", style: "filter:grayscale(1)" }))
+  // Its colour: from another volume's spine, else from the band on this book's cover.
+  const band = draw1("rect", { y: 250, width: W, height: y2 - 250 + 24, fill: color }), other = twins(b).find((x) => x.r && x.yes24 && x.yes24 !== b.yes24)
+  ;(async () => { const c = (other && await tint(img(other.yes24, "side"), .12, .27)) || (b.yes24 && await tint(img(b.yes24, "cover"), .1, .487)); if (c) band.setAttribute("fill", c) })()
   return draw1("svg", { class: "drawn", viewBox: `0 0 ${W} 1000`, preserveAspectRatio: "none", "aria-hidden": "true" },
     draw1("rect", { width: W, height: 1000, fill: "#fbfbfa" }),
     draw1("g", { "text-anchor": "middle", fill: "#15171a" }, draw1("text", { x: mid, y: 38, "font-size": 25 * small, "font-weight": 700, "font-family": "Georgia,serif" }, no), ...top, draw1("text", { x: mid, y: 950, "font-size": Math.min(23, W * .34), "font-weight": 800 }, "민음사")),
-    draw1("rect", { y: 155, width: W, height: 95, fill: "#33363a" }), face, draw1("rect", { y: 250, width: W, height: y2 - 250 + 24, fill: color }), title, author)
+    draw1("rect", { y: 155, width: W, height: 95, fill: "#33363a" }), face, band, title, author)
 }
 /** ZMANZ Drama spine, drawn after the real ones. The lettering lies on its side, so x runs down the spine. */
 function zmanz(b) {
