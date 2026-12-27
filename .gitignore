@@ -1,0 +1,6 @@
+node_modules
+.netlify
+.env
+__pycache__
+netlify/data/
+tools/books.py
