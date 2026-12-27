@@ -114,17 +114,36 @@ async function search(q: string) {
 }
 
 const plain = (t: string) => t.replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
-/**
- * The series a book belongs to, such as "세계문학전집 174". YES24 has no field for it, but many e-book
- * titles end with it: "분노의 포도 1 - 세계문학전집 174".
- */
-async function seriesOf(title: string, publisher: string) {
+/** Series written on the book's YES24 page, such as "민음사 세계문학전집-497". The API has no field for it. */
+async function onPage(id: number): Promise<string[]> {
+  const res = await fetch(`https://www.yes24.com/product/goods/${id}`, { signal: AbortSignal.timeout(9000) })
+  if (!res.ok || !res.body) return []
+  let html = ""
+  const text = new TextDecoder()
+  for await (const part of res.body as any) { html += text.decode(part, { stream: true }); if (html.includes("infoset_specific")) break } // the series stands above this; the rest is long and slow
+  return [...html.matchAll(/\/product\/category\/series\/\d+\?SeriesNumber=\d+["'][^>]*>\s*([^<\s][^<]{1,60}?)\s*</g)].map((m) => m[1])
+}
+/** Name and number of a series, under the name that the shelves already use for it. */
+function named(raw: string, title: string, known: string[]) {
+  const m = raw.replace(/-?시즌\s*\d+$/, "").match(/^(.*?)(?:\s*-\s*(\d{1,4}))?$/)!, key = plain(m[1])
+  if (!key || key === plain(title)) return
+  const same = known.filter((k) => key.endsWith(plain(k))).sort((a, b) => plain(b).length - plain(a).length)[0]
+  return `${same ?? m[1].trim()}${m[2] ? ` ${+m[2]}` : ""}`
+}
+/** The series a book belongs to, such as "세계문학전집 174": from its page, else from e-book titles that end with it ("분노의 포도 1 - 세계문학전집 174"). */
+async function seriesOf(title: string, publisher: string, id?: number) {
   if (!title || !publisher) return
+  const house = plain(publisher), all = (await Promise.all(members().map((p) => shelf(p.key)))).flat()
+  const twin = all.find((b) => id && b.yes24 === id && b.series)
+  if (twin) return twin.series
+  const known = [...new Set(all.filter((b) => b.series && plain(b.publisher) === house).map((b) => b.series!.replace(/\s*\d+$/, "")).filter(plain))]
+  const found = id ? (await onPage(id).catch(() => [])).map((x) => named(x, title, known)).filter((x) => x !== undefined) : []
+  if (found.length) return found.find((x) => /\d$/.test(x)) ?? found[0]
   const items = (await Promise.all([goods(`${title} ${publisher}`, "ALL"), goods(title, "ALL")])).flat()
   for (const i of items) {
-    if (plain(i.publisher ?? "") !== plain(publisher)) continue
+    if (plain(i.publisher ?? "") !== house) continue
     const m = String(i.title).match(/^(.*?)\s*[-–|:(]\s*([^-–|()]*?[^\s\d\-–|()])[\s.\-]*(\d{1,3})\s*권?\)?$/)
-    if (m && plain(m[1]) === plain(title)) return `${m[2]} ${+m[3]}`
+    if (m && plain(m[1]) === plain(title)) return named(`${m[2]}-${+m[3]}`, title, known)
   }
 }
 
@@ -161,7 +180,7 @@ async function route(req: Request): Promise<unknown> {
   }
   if (at === "POST books" && !b) {
     const book: Book = { id: uid(), ...fields(body), yes24: num(body.yes24, 1, 1e12), r: num(body.r, 0.01, 0.6), ...look(body), h: num(body.h, 100, 320) ?? 200 + Math.floor(Math.random() * 28) }
-    if (!book.series) book.series = await seriesOf(book.title, book.publisher).catch(() => undefined)
+    if (!book.series) book.series = await seriesOf(book.title, book.publisher, book.yes24).catch(() => undefined)
     await editShelf(me, (s) => { if (s.length >= 2000) throw new Fail(400, "책장이 꽉 찼어요."); s.push(book) })
     return book
   }
