@@ -8,7 +8,7 @@ const members = () => (Netlify.env.get("MEMBERS") ?? "").split(",").map((n, i) =
 const byName = (n: unknown) => members().find((p) => p.name === String(n ?? "").normalize("NFC").trim())
 // Pages that may call this server from another address (GitHub Pages).
 const ORIGINS = ["https://h-yun-park.github.io"]
-type Book = { id: string; title: string; author: string; publisher: string; yes24?: number; r?: number; t?: number; h?: number; color?: string; off?: boolean }
+type Book = { id: string; title: string; author: string; publisher: string; series?: string; yes24?: number; r?: number; t?: number; h?: number; color?: string; off?: boolean }
 type Comment = { id: string; by: Who; text: string; at: number }
 type Req = { id: string; book: string; owner: Who; by: Who; status: "pending" | "lent" | "declined"; at: number; since?: number; event?: string; back?: string }
 type Meet = { id: string; date: string; time?: string; title: string; by: Who; who: Who[] }
@@ -89,7 +89,7 @@ const num = (v: unknown, lo: number, hi: number) => (typeof v === "number" && v 
 function fields(body: any) {
   const title = text(body.title, 120)
   if (!title) throw new Fail(400, "제목을 적어 주세요.")
-  return { title, author: text(body.author, 80), publisher: text(body.publisher, 60) }
+  return { title, author: text(body.author, 80), publisher: text(body.publisher, 60), ...("series" in body && { series: text(body.series, 60) || undefined }) }
 }
 
 const PRINTED = ["도서", "외서", "외국도서", "직수입양서", "직수입일서"] // how YES24 labels paper books
@@ -98,7 +98,8 @@ function writer(v: unknown) {
   const flip = a.match(/^([^,가-힣]+), ([^,가-힣]+)$/) // "Miller, Arthur"
   return flip ? `${flip[2]} ${flip[1]}` : a
 }
-async function yes24(query: string, category: "ALL" | "BOOK" | "FOREIGN") {
+type Category = "ALL" | "BOOK" | "FOREIGN"
+async function goods(query: string, category: Category): Promise<any[]> {
   const key = Netlify.env.get("YES24_API_KEY")
   if (!key) throw new Fail(503, "예스24 검색 키가 아직 없어요. 직접 입력으로 추가할 수 있어요.")
   const u = new URL("https://apis.yes24.com/v1/goods/itemList")
@@ -106,8 +107,10 @@ async function yes24(query: string, category: "ALL" | "BOOK" | "FOREIGN") {
   const res = await fetch(u, { headers: { "X-Api-Key": key } })
   if (res.status === 404) return []
   if (!res.ok) throw new Fail(502, "예스24가 응답하지 않아요. 잠시 후 다시 검색해 주세요.")
-  const items: any[] = (await res.json()).data?.items ?? []
-  return items.filter((i) => PRINTED.includes(i.goodsType)).map((i) => ({
+  return (await res.json()).data?.items ?? []
+}
+async function yes24(query: string, category: Category) {
+  return (await goods(query, category)).filter((i) => PRINTED.includes(i.goodsType)).map((i) => ({
     yes24: i.itemId, title: i.title, publisher: i.publisher, year: String(i.publishDate ?? "").slice(0, 4), author: writer(i.author) }))
 }
 async function search(q: string) {
@@ -119,6 +122,21 @@ async function search(q: string) {
   }
   const [foreign, korean] = await Promise.all([yes24(q, "FOREIGN"), yes24(q, "BOOK")]) // an English title may be a translation too
   return [...foreign.slice(0, 18), ...korean.slice(0, 6)]
+}
+
+const plain = (t: string) => t.replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
+/**
+ * The series a book belongs to, such as "세계문학전집 174". YES24 has no field for it, but many e-book
+ * titles end with it: "분노의 포도 1 - 세계문학전집 174".
+ */
+async function seriesOf(title: string, publisher: string) {
+  if (!title || !publisher) return
+  const items = (await Promise.all([goods(`${title} ${publisher}`, "ALL"), goods(title, "ALL")])).flat()
+  for (const i of items) {
+    if (plain(i.publisher ?? "") !== plain(publisher)) continue
+    const m = String(i.title).match(/^(.*?)\s*[-–|:(]\s*([^-–|()]*?[^\s\d\-–|()])[\s.\-]*(\d{1,3})\s*권?\)?$/)
+    if (m && plain(m[1]) === plain(title)) return `${m[2]} ${+m[3]}`
+  }
 }
 
 async function route(req: Request): Promise<unknown> {
@@ -149,6 +167,7 @@ async function route(req: Request): Promise<unknown> {
   }
   if (at === "POST books" && !b) {
     const book: Book = { id: uid(), ...fields(body), yes24: num(body.yes24, 1, 1e12), r: num(body.r, 0.01, 0.6), ...look(body), h: num(body.h, 100, 320) ?? 200 + Math.floor(Math.random() * 28) }
+    if (book.yes24 && !book.series) book.series = await seriesOf(book.title, book.publisher).catch(() => undefined)
     await editShelf(me, (s) => { if (s.length >= 2000) throw new Fail(400, "책장이 꽉 찼어요."); s.push(book) })
     return book
   }
@@ -208,6 +227,9 @@ async function route(req: Request): Promise<unknown> {
         const x = s.find((x) => x.id === b); if (!x) return
         Object.assign(x, next); if (typeof body.off === "boolean") x.off = body.off || undefined
         if (num(body.yes24, 1, 1e12)) { x.yes24 = body.yes24; x.r = num(body.r, 0.01, 0.6) }
+        if (typeof body.series === "string") x.series = text(body.series, 60) || undefined
+        if (look(body).color) x.color = body.color
+        x.h = num(body.h, 100, 320) ?? x.h
       })
       if (body.off === true) await editReqs((rs) => { for (const r of rs) if (r.book === b && r.status === "pending") r.status = "declined" })
       return { ok: true }

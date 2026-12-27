@@ -50,13 +50,14 @@ h1,h2,h3{letter-spacing:-.03em;line-height:1.15;text-wrap:balance}
 .spine{flex:none;position:relative;display:block;transition:transform .16s cubic-bezier(.2,.8,.3,1);transform-origin:bottom;background:var(--c);overflow:hidden}
 .spine img{display:block;width:100%;height:100%;object-fit:fill}
 .spine::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.16),rgba(255,255,255,.1) 14%,transparent 40%,transparent 80%,rgba(0,0,0,.14))}
+.spine .drawn,.side .drawn{display:block;width:100%;height:100%}
 .spine:hover,.spine:focus-visible,.spine.on{transform:translateY(-12px);z-index:2}
 .spine:focus-visible{outline-offset:1px}
 .txt{position:absolute;inset:0;display:flex;align-items:center;writing-mode:vertical-rl;padding:10px 0 8px;gap:8px;color:var(--t);line-height:1;white-space:nowrap;overflow:hidden}
 .txt b{font-weight:600;flex:1;min-height:0;overflow:hidden;text-overflow:ellipsis}
 .txt i{font-style:normal;font-size:.72em;opacity:.8;flex:none;max-height:36%;overflow:hidden;text-overflow:ellipsis}
 .spine.off{background:#b9bfc4}
-.spine.off img{filter:grayscale(1);opacity:.26}
+.spine.off img,.spine.off .drawn{filter:grayscale(1);opacity:.26}
 .spine.off .txt{color:#5d646a}
 .spine.lent{background:none;box-shadow:inset 0 0 0 1.5px #9aa2a9;border-radius:2px 2px 0 0}
 .spine.lent::after{content:none}
@@ -166,6 +167,7 @@ dialog::backdrop{background:rgba(223,228,232,.82)}
 .edit{display:grid;gap:14px}
 .edit label{display:grid;gap:5px;font-weight:650}
 .edit .field{font-weight:500}
+.twice{background:#fdf6d5;border-radius:6px;padding:12px 14px;line-height:1.45}
 .edit .btns{display:flex;gap:10px;flex-wrap:wrap}
 .confirm{display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:start}
 .duo{display:flex;align-items:flex-end;height:240px}

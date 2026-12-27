@@ -122,8 +122,54 @@ async function load() {
 }
 const mm = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mm"))
 const wide = (b, k) => Math.max(11, Math.round((b.h ?? 212) * (b.r ?? b.t ?? .09) * k))
+const plain = (t) => (t ?? "").replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
+const seriesOf = (b) => { const m = (b.series ?? "").match(/^(.*?)\s*(\d*)$/); return { name: plain(m[1]), no: m[2] ? +m[2] : Infinity } }
+const houseOf = (b) => { const p = plain(b.publisher).replace(/출판사$/, ""); return p.startsWith("penguin") ? "penguin" : p }
+/** Group key "publisher/series" of a book, or "". A series named after its author takes in all of that author's books. */
+function sorter(all) {
+  const known = new Set(all.filter((b) => seriesOf(b).name).map((b) => `${houseOf(b)}/${seriesOf(b).name}`))
+  return (b) => { const n = seriesOf(b).name, a = `${houseOf(b)}/${plain(b.author)}`; return n ? `${houseOf(b)}/${n}` : known.has(a) ? a : "" }
+}
+const groupBy = (list, key) => { const m = new Map(); for (const b of list) { const k = key(b); m.has(k) ? m.get(k).push(b) : m.set(k, [b]) } return m }
+/** Shelf order: books of one publisher stand together, its series first and by number, then the rest by author. */
+function arrange(books, setOf = sorter(books)) {
+  const title = (a, b) => a.title.localeCompare(b.title, "ko", { numeric: true })
+  const byNumber = (a, b) => { const p = seriesOf(a).no, q = seriesOf(b).no; return p === q ? title(a, b) : p - q }
+  const houses = [...groupBy(books, (b) => houseOf(b) || b.id).values()].map((g) => [
+    ...[...groupBy(g.filter(setOf), setOf).values()].flatMap((x) => x.sort(byNumber)),
+    ...[...groupBy(g.filter((b) => !setOf(b)), (b) => plain(b.author) || b.id).values()].flatMap((x) => x.sort(title))])
+  return [...houses.filter((g) => g.length > 1), ...houses.filter((g) => g.length === 1)].flat() // lone books at the end
+}
+/** Books of one series are equally tall on every shelf: the height most of them have. */
+function level(all, setOf) {
+  for (const [k, g] of groupBy(all, setOf)) {
+    if (!k) continue
+    const [[h]] = [...groupBy(g, (b) => b.h ?? 212)].sort((a, b) => b[1].length - a[1].length || a[0] - b[0])
+    for (const b of g) b.h = h
+  }
+}
+const isMinumsa = (b) => plain(b.publisher) === "민음사" && /^세계문학전집 ?\d+$/.test(b.series ?? "")
+const draw1 = (tag, attrs, ...kids) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.append(...kids); return e }
+/** Minumsa World Literature spine, drawn after the real ones, for books YES24 has no spine picture of. 1000 units tall. */
+function minumsa(b) {
+  if (!document.getElementById("myeongjo")) document.head.append(h("link", { id: "myeongjo", rel: "stylesheet", href: "https://cdn.jsdelivr.net/npm/@fontsource/nanum-myeongjo@5/400.css" }))
+  const W = Math.max(45, Math.round(1000 * (b.r ?? b.t ?? .09))), mid = W / 2, no = seriesOf(b).no, color = b.color ?? ["#1d5c56", "#8c2433", "#2f4a8a", "#6b3a7d", "#a0522d", "#3f6b3a"][no % 6]
+  const col = (t, y, size, step, attrs) => { const g = draw1("g", { "font-size": size, "text-anchor": "middle", fill: "#fff", ...attrs }); for (const c of t) { if (c === " ") { y += step * .45; continue } g.append(draw1("text", { x: mid, y: y + size * .88 }, c)); y += step } return [g, y] }
+  const n = [...b.title].length + [...b.author].length * .7, z = Math.min(1, 19 / n)
+  const [title, y1] = col(b.title, 268, 35 * z, 34 * z, { "font-family": "'Nanum Myeongjo',AppleMyungjo,'Noto Serif KR',Batang,serif" })
+  const [author, y2] = col(b.author, y1 + 30 * z, 23 * z, 24 * z, { "font-weight": 700 })
+  const small = Math.min(1, W / 50), top = ["세계", "문학", "전집"].map((t, i) => draw1("text", { x: mid + (i - .5) * 3, y: 70 + i * 22, "font-size": 20 * small, "font-weight": 700 }, t))
+  // The author's portrait: taken from another volume's spine if one stands on any shelf here, else from this book's cover.
+  const kin = S.people.flatMap((p) => p.books).find((x) => x.r && x.yes24 && isMinumsa(x) && plain(x.author) === plain(b.author)), kw = kin && 1000 * kin.r
+  const face = draw1("svg", { x: 0, y: 155, width: W, height: 95, viewBox: kin ? `0 167 ${kw} 82` : "26 3 54 54", preserveAspectRatio: "xMidYMid slice" },
+    kin ? draw1("image", { href: img(kin.yes24, "side", "XL"), width: kw, height: 1000, preserveAspectRatio: "none" }) : draw1("image", { href: img(b.yes24, "cover"), width: 100, height: 150, preserveAspectRatio: "none", style: "filter:grayscale(1)" }))
+  return draw1("svg", { class: "drawn", viewBox: `0 0 ${W} 1000`, preserveAspectRatio: "none", "aria-hidden": "true" },
+    draw1("rect", { width: W, height: 1000, fill: "#fbfbfa" }),
+    draw1("g", { "text-anchor": "middle", fill: "#15171a" }, draw1("text", { x: mid, y: 38, "font-size": 25 * small, "font-weight": 700, "font-family": "Georgia,serif" }, no), ...top, draw1("text", { x: mid, y: 950, "font-size": Math.min(23, W * .34), "font-weight": 800 }, "민음사")),
+    draw1("rect", { y: 155, width: W, height: 95, fill: "#33363a" }), face, draw1("rect", { y: 250, width: W, height: y2 - 250 + 24, fill: color }), title, author)
+}
 function spineFace(b, w) {
-  const text = () => h("span", { class: "txt", style: { ...paint(b), "font-size": Math.max(9, Math.min(13, w * .5)) + "px" } }, h("b", {}, b.title), w > 17 && b.author ? h("i", {}, b.author) : null)
+  const text = () => b.yes24 && isMinumsa(b) ? minumsa(b) : h("span", { class: "txt", style: { ...paint(b), "font-size": Math.max(9, Math.min(13, w * .5)) + "px" } }, h("b", {}, b.title), w > 17 && b.author ? h("i", {}, b.author) : null)
   if (!b.yes24 || !b.r) return text()
   const im = h("img", { src: img(b.yes24, "side"), alt: "", loading: "lazy", decoding: "async" })
   im.onerror = () => im.replaceWith(text()); im.onload = () => { if (isBlank(im)) im.replaceWith(text()) }
@@ -153,12 +199,14 @@ function draw() {
     h("button", { class: "btn", onclick: openAdd }, "책 추가"),
     h("span", { class: "me" }, tag(S.me), h("button", { class: "text", onclick: logout }, "나가기")))
   if (page() === "calendar") { app.replaceChildren(top, calendar()); return scrollTo(0, y) }
+  const all = S.people.flatMap((p) => p.books), setOf = sorter(all)
+  level(all, setOf)
   const shelves = S.people.map((p) => {
-    const rows = [[]]; let used = 0, i = 0, k = mm()
+    const rows = [[]], books = arrange(p.books, setOf); let used = 0, i = 0, k = mm()
     // A few books spilling onto a new row look lost: shrink the shelf slightly so they fit.
     const full = p.books.reduce((a, b) => a + wide(b, k), 0) / room, n = Math.floor(full)
     if (n >= 1 && full / n < 1.12) k *= n / full * .985
-    for (const b of p.books) {
+    for (const b of books) {
       const w = Math.max(outOf(b.id) ? 18 : 0, wide(b, k))
       if (used + w > room && rows.at(-1).length) { rows.push([]); used = 0 }
       rows.at(-1).push(spine(b, i++, k)); used += w
@@ -258,10 +306,10 @@ function openBook(id) {
   })
 }
 function bookForm(b, label, save, cancel) {
-  const f = (k, t, req) => h("label", {}, t, Object.assign(h("input", { class: "field", name: k, required: req, maxlength: 120, autocomplete: "off" }), { value: b[k] ?? "" }))
+  const f = (k, t, req, hint = "") => h("label", {}, t, Object.assign(h("input", { class: "field", name: k, required: req, maxlength: 120, placeholder: hint, autocomplete: "off" }), { value: b[k] ?? "" }))
   const btn = h("button", { class: "btn" }, label)
   return h("form", { class: "edit", onsubmit: (e) => { e.preventDefault(); save(Object.fromEntries(new FormData(e.target)), btn) } },
-    f("title", "제목", true), f("author", "작가"), f("publisher", "출판사"), h("div", { class: "btns" }, btn, h("button", { type: "button", class: "btn line", onclick: cancel }, "취소")))
+    f("title", "제목", true), f("author", "작가"), f("publisher", "출판사"), f("series", "시리즈와 번호", false, b.id || !b.yes24 ? "세계문학전집 174" : "비워 두면 자동으로 찾아요"), h("div", { class: "btns" }, btn, h("button", { type: "button", class: "btn line", onclick: cancel }, "취소")))
 }
 
 const lentMsg = (r) => (booked(r) ? `${start(r)}에 빌려주기로 했어요.` : `${name(r.by)}에게 빌려줬어요.`)
@@ -365,6 +413,11 @@ function scanner(found, back, skip) {
   return h("div", { class: "scan" }, h("div", { class: "cam" }, video), msg, h("div", { class: "btns" }, h("label", { class: "btn" }, "사진 올리기", file), h("button", { class: "btn line", onclick: () => { stopCam(); back() } }, "제목으로 찾기")))
 }
 
+/** The same edition on my own shelf: same YES24 product, or, for a book typed in by hand, the same title, author and publisher. */
+function mine(v, yes24) {
+  const key = (b) => [b.title, b.author, b.publisher].map((t) => (t ?? "").replace(/\s/g, "").toLowerCase()).join("|")
+  return S.people.find((p) => p.key === S.me)?.books.find((b) => (b.yes24 && yes24 ? b.yes24 === yes24 : key(b) === key(v)))
+}
 function openAdd() {
   let scan = false, q = "", hits = null, pick = null, busy = false, note = "", turn = 0
   const byIsbn = async (isbn) => {
@@ -380,6 +433,7 @@ function openAdd() {
     catch (e) { if (mine !== turn) return; hits = []; note = e.message }
     busy = false; draw2()
   }
+  const choose = (x) => { turn++; busy = false; pick = x; draw2() } // a search still running must not redraw the form
   let draw2
   open(draw2 = function () {
     if (view?.draw !== draw2) return
@@ -391,7 +445,12 @@ function openAdd() {
     if (pick) {
       const chosen = pick, side = pick.yes24 ? h("img", { src: img(pick.yes24, "side"), alt: "책등" }) : null
       if (side) side.onload = () => { if (isBlank(side)) { side.remove(); chosen.r = undefined } else chosen.r = +(side.naturalWidth / side.naturalHeight).toFixed(4) }
+      let asked = false
       const form = bookForm(pick, "내 책장에 꽂기", async (v, btn) => {
+        if (!asked && mine(v, chosen.yes24)) {
+          asked = true; btn.textContent = "그래도 추가"
+          return btn.parentElement.before(h("p", { class: "twice", role: "alert" }, h("b", {}, "이미 책장에 있는 책이에요."), " 그래도 추가할까요?"))
+        }
         if (await act(btn, () => api("POST", "books", { ...v, yes24: pick.yes24, r: pick.r }), `《${v.title}》 책을 꽂았어요.`)) { scan = pick.scan ?? false; pick = null; q = ""; hits = null; draw2(); $("#q")?.focus() }
       }, () => { scan = pick.scan ?? false; pick = null; draw2() })
       return dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, pick.yes24 ? "이 책이 맞나요?" : "직접 입력"),
@@ -403,8 +462,8 @@ function openAdd() {
       h("form", { class: "write", onsubmit: (e) => { e.preventDefault(); if (q.trim()) run() } }, input, h("button", { class: "btn", disabled: busy }, busy ? "찾는 중" : "검색")),
       h("button", { class: "btn line", style: { "margin-top": "12px" }, onclick: () => { scan = true; draw2() } }, "바코드 찍기"),
       note ? h("p", { class: "hint", style: { "margin-top": "14px" }, role: "status" }, note) : null,
-      h("ul", { class: "hits" }, (hits ?? []).map((x) => h("li", {}, h("button", { onclick: () => { pick = { ...x }; draw2() } }, h("img", { src: img(x.yes24, "cover", "M"), alt: "", loading: "lazy" }), h("span", {}, h("b", {}, x.title), [x.author, x.publisher, x.year].filter(Boolean).join(", ")))))),
-      h("button", { class: "link", style: { "margin-top": "10px" }, onclick: () => { pick = { title: q.trim() }; draw2() } }, "직접 입력하기")))
+      h("ul", { class: "hits" }, (hits ?? []).map((x) => h("li", {}, h("button", { onclick: () => choose({ ...x }) }, h("img", { src: img(x.yes24, "cover", "M"), alt: "", loading: "lazy" }), h("span", {}, h("b", {}, x.title), [x.author, x.publisher, x.year].filter(Boolean).join(", ")))))),
+      h("button", { class: "link", style: { "margin-top": "10px" }, onclick: () => choose({ title: q.trim() }) }, "직접 입력하기")))
     if (focus || !hits) input.focus()
   })
 }
