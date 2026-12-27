@@ -1,47 +1,10 @@
-import { getStore } from "@netlify/blobs"
 import type { Config, Context } from "@netlify/functions"
 
-// Nicknames live in the MEMBERS env var (comma separated), never in this public repo.
-// The nickname is the whole login: it tells three friends apart, it is not a password.
-type Who = string // "s1" | "s2" | "s3", by position in MEMBERS
-const members = () => (Netlify.env.get("MEMBERS") ?? "").split(",").map((n, i) => ({ key: `s${i + 1}`, name: n.normalize("NFC").trim() })).filter((p) => p.name)
-const byName = (n: unknown) => members().find((p) => p.name === String(n ?? "").normalize("NFC").trim())
+import { type Book, type Comment, type Meet, type Req, type Who, Fail, byName, members, mutate, read, today, uid } from "../lib/store.mts"
+import { called, dated, publicKey, send, subscribe, unsubscribe } from "../lib/push.mts"
+
 // Pages that may call this server from another address (GitHub Pages).
 const ORIGINS = ["https://h-yun-park.github.io"]
-type Book = { id: string; title: string; author: string; publisher: string; series?: string; yes24?: number; r?: number; t?: number; h?: number; color?: string; off?: boolean }
-type Comment = { id: string; by: Who; text: string; at: number }
-type Req = { id: string; book: string; owner: Who; by: Who; status: "pending" | "lent" | "declined"; at: number; since?: number; event?: string; back?: string }
-type Meet = { id: string; date: string; time?: string; title: string; by: Who; who: Who[] }
-
-class Fail extends Error { constructor(public status: number, message: string) { super(message) } }
-const store = () => getStore({ name: "shelf-of-us", consistency: "strong" })
-const uid = () => crypto.randomUUID().slice(0, 12)
-// Every document is saved as { v: data, ops: ids of the latest writes }.
-type Doc<T> = { v: T; ops: string[] }
-const unwrap = <T,>(raw: any, init: T): Doc<T> => (raw?.ops ? raw : { v: raw ?? structuredClone(init), ops: [] })
-async function read<T>(key: string, init: T): Promise<T> {
-  return unwrap(await store().get(key, { type: "json" }), init).v
-}
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
-/**
- * Compare-and-swap, then look again. On the live store, conditional writes that land in the same
- * instant were seen to overwrite each other, so a write only counts once its id is still there.
- */
-async function mutate<T, R>(key: string, init: T, fn: (doc: T) => R): Promise<R> {
-  for (let i = 0; i < 14; i++) {
-    const cur = await store().getWithMetadata(key, { type: "json" })
-    const doc = unwrap(cur?.data, init), op = uid()
-    const out = fn(doc.v)
-    doc.ops = [...doc.ops, op].slice(-60)
-    const { modified } = await store().setJSON(key, doc, cur ? { onlyIfMatch: cur.etag! } : { onlyIfNew: true })
-    if (modified) {
-      await pause(150)
-      if (unwrap(await store().get(key, { type: "json" }), init).ops.includes(op)) return out
-    }
-    await pause(40 + Math.random() * 100 * (i + 1))
-  }
-  throw new Fail(409, "동시에 저장하다 겹쳤어요. 한 번만 다시 눌러 주세요.")
-}
 /** Thickness and colour of a drawn spine, for books that have no spine picture. */
 const look = (x: any) => ({ t: num(x.t, 0.01, 0.6), color: /^#[0-9a-f]{6}$/.test(x.color) ? x.color as string : undefined })
 const shelf = (w: Who) => read<Book[]>(`books/${w}`, [])
@@ -50,7 +13,6 @@ const editReqs = <R,>(fn: (r: Req[]) => R) => mutate<Req[], R>("requests", [], f
 const editComments = <R,>(fn: (c: Record<string, Comment[]>) => R) => mutate<Record<string, Comment[]>, R>("comments", {}, fn)
 
 const editMeets = <R,>(fn: (m: Meet[]) => R) => mutate<Meet[], R>("events", [], fn)
-const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10) // Korea
 function meetFields(body: any) {
   const title = text(body.title, 40), date = String(body.date ?? ""), time = String(body.time ?? "")
   if (!title) throw new Fail(400, "약속 이름을 적어 주세요.")
@@ -156,10 +118,15 @@ async function route(req: Request): Promise<unknown> {
 
   if (at === "GET state") {
     const people = members()
-    const [shelves, comments, requests, events] = await Promise.all([
-      Promise.all(people.map((p) => shelf(p.key))), read<Record<string, Comment[]>>("comments", {}), read<Req[]>("requests", []), read<Meet[]>("events", []),
+    const [shelves, comments, requests, events, push] = await Promise.all([
+      Promise.all(people.map((p) => shelf(p.key))), read<Record<string, Comment[]>>("comments", {}), read<Req[]>("requests", []), read<Meet[]>("events", []), publicKey().catch(() => undefined),
     ])
-    return { me, people: people.map((p, i) => ({ ...p, books: shelves[i] })), comments, requests, events, today: today() }
+    return { me, people: people.map((p, i) => ({ ...p, books: shelves[i] })), comments, requests, events, today: today(), push }
+  }
+  if (at === "POST push") {
+    if (b === "off") { await unsubscribe(String(body.endpoint)); return { ok: true } }
+    const fresh = await subscribe(me, body.sub)
+    return { sent: fresh ? await send(me, { title: "알림을 켰어요", body: "대여 요청이 오거나 책 주고받는 날이 다가오면 여기로 알려줄게요.", tag: "hello" }) : undefined }
   }
   if (at === "GET search") {
     const q = text(new URL(req.url).searchParams.get("q"), 80)
@@ -218,6 +185,8 @@ async function route(req: Request): Promise<unknown> {
         const old = rs.findIndex((r) => r.book === b && r.by === me); if (old >= 0) rs.splice(old, 1)
         rs.push({ id: uid(), book: b, owner, by: me, status: "pending", at: Date.now(), event })
       })
+      const when = event && (await read<Meet[]>("events", [])).find((m) => m.id === event)
+      await send(owner, { title: "대여 요청이 왔어요", body: `${called(me)} 《${book.title}》 책을 빌리고 싶대요.${when ? ` ${dated(when.date)}, ${when.title} 때요.` : ""}`, open: "loans", tag: `req-${b}-${me}` })
       return { ok: true }
     }
     if (owner !== me) throw new Fail(403, "책 주인만 바꿀 수 있어요.")
@@ -248,7 +217,7 @@ async function route(req: Request): Promise<unknown> {
   if (req.method === "POST" && a === "requests" && b) {
     const loan = c === "back" ? (await read<Req[]>("requests", [])).find((r) => r.id === b) : undefined
     const back = loan ? await meetId(body.event, loan.owner, loan.by) : undefined
-    await editReqs((rs) => {
+    const answered = await editReqs((rs) => {
       const i = rs.findIndex((r) => r.id === b), r = rs[i]
       if (!r) throw new Fail(404, "이미 정리된 요청이에요.")
       const mine = r.by === me, own = r.owner === me
@@ -260,7 +229,14 @@ async function route(req: Request): Promise<unknown> {
       else if (c === "back" && (mine || own) && r.status === "lent") r.back = back
       else if (c === "return" && (mine || own) && r.status === "lent") rs.splice(i, 1)
       else throw new Fail(409, "그 사이 상태가 바뀌었어요.")
+      return { ...r }
     })
+    if (c === "accept" || c === "decline") {
+      const book = (await shelf(me)).find((x) => x.id === answered.book), when = answered.event && (await read<Meet[]>("events", [])).find((m) => m.id === answered.event)
+      if (book) await send(answered.by, c === "accept"
+        ? { title: "책을 빌려준대요", body: `${called(me)} 《${book.title}》 책을 빌려주기로 했어요.${when ? ` ${dated(when.date)}, ${when.title} 때 받아요.` : ""}`, open: "loans", tag: `req-${book.id}` }
+        : { title: "이번에는 어렵대요", body: `${called(me)} 《${book.title}》 책은 지금 빌려주기 어렵대요.`, open: "loans", tag: `req-${book.id}` })
+    }
     return { ok: true }
   }
   throw new Fail(404, "없는 주소예요.")

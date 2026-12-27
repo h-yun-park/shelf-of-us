@@ -110,7 +110,7 @@ function login() {
   input.addEventListener("input", () => { msg.textContent = "" })
   app.replaceChildren(h("section", { class: "login" }, h("h1", {}, "shelf of us"), form)); input.focus()
 }
-function logout() { who = null; localStorage.removeItem("shelf-who"); dlg.close(); login() }
+function logout() { bellOff().catch(() => {}); who = null; localStorage.removeItem("shelf-who"); dlg.close(); login() }
 
 /* ---------- shelves ---------- */
 async function load() {
@@ -505,6 +505,44 @@ function openAdd() {
   })
 }
 
+/* ---------- notifications ---------- */
+const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window
+const iosTab = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ? !(navigator.standalone || matchMedia("(display-mode: standalone)").matches) : false
+let bellSub = null // this device's subscription, when notifications are on
+const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() ?? null
+/** On start: is it on here? Also hand the subscription to the server again, in case the browser renewed it. */
+async function bellCheck() {
+  if (!canPush || Notification.permission !== "granted") return
+  bellSub = await subscription(); if (!bellSub) return
+  if (dlg.open && dlg.querySelector(".bell")) view?.draw()
+  await api("POST", "push", { sub: bellSub })
+}
+async function bellOn() {
+  // Safari only asks while the tap is being handled, so this comes before anything else.
+  if (await Notification.requestPermission() !== "granted") throw new Error("알림이 막혀 있어요. 휴대폰 설정에서 허용해 주세요.")
+  await navigator.serviceWorker.register("sw.js"); const reg = await navigator.serviceWorker.ready
+  const raw = atob(S.push.replace(/-/g, "+").replace(/_/g, "/")), key = Uint8Array.from(raw, (c) => c.charCodeAt(0))
+  let sub
+  try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }) }
+  catch { await (await reg.pushManager.getSubscription())?.unsubscribe(); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).catch(() => { throw new Error("이 브라우저에서는 알림을 켤 수 없어요.") }) }
+  const { sent } = await api("POST", "push", { sub }); bellSub = sub
+  if (sent === false) throw new Error("켰는데 확인 알림을 보내지 못했어요. 잠시 후 껐다 켜 주세요.")
+}
+async function bellOff() {
+  const sub = bellSub; bellSub = null; if (!sub) return
+  await Promise.all([api("POST", "push/off", { endpoint: sub.endpoint }), sub.unsubscribe()])
+}
+function bell(redraw) {
+  const row = (...x) => h("div", { class: "bell" }, x)
+  if (iosTab) return row(h("b", {}, "알림 받기"), h("p", { class: "hint" }, "아이폰은 홈 화면에 추가한 앱에서 켤 수 있어요. 공유 버튼에서 \"홈 화면에 추가\"를 눌러 주세요."))
+  if (!canPush || !S.push) return null
+  const sw = h("button", { class: "switch", role: "switch", "aria-checked": String(!!bellSub) }, h("i", {}), "알림 받기")
+  sw.onclick = async () => { const on = !bellSub; sw.disabled = true; try { await (on ? bellOn() : bellOff()); if (!on) toast("알림을 껐어요.") } catch (e) { toast(e.message) } redraw() }
+  return row(sw, h("p", { class: "hint" }, "대여 요청과 답이 오면 바로, 책을 주고받는 약속은 전날 저녁 8시에 알려줘요."))
+}
+const openFrom = (to) => { if (to === "loans") openLoans(); else if (to === "calendar") location.hash = "calendar" }
+if (canPush) navigator.serviceWorker.addEventListener("message", async (e) => { if (!who) return; await load().catch(() => {}); if (S && !dlg.querySelector(".edit")) openFrom(e.data?.open) })
+
 function openLoans() {
   open(function redraw() {
     dlg.setAttribute("aria-label", "대여 요청")
@@ -518,7 +556,7 @@ function openLoans() {
       group("빌려온 책", R.filter((r) => r.by === me && r.status === "lent" && !booked(r)), (r) => [r.owner, span(r), B("반납했어요", "line", r, "return", "반납했어요.")]),
       group("빌려준 책", R.filter((r) => r.owner === me && r.status === "lent" && !booked(r)), (r) => [r.by, span(r), B("돌려받았어요", "line", r, "return", "책장에 다시 꽂았어요.")]),
     ].filter(Boolean)
-    dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, "대여 요청"), parts.length ? parts : h("p", { class: "hint" }, "오간 요청이 없어요. 친구 책장에서 책을 눌러 빌려달라고 해 보세요.")))
+    dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, "대여 요청"), parts.length ? parts : h("p", { class: "hint" }, "오간 요청이 없어요. 친구 책장에서 책을 눌러 빌려달라고 해 보세요."), bell(redraw)))
   })
 }
 
@@ -529,4 +567,6 @@ addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = inn
 addEventListener("scroll", hidePeek, { passive: true })
 const quiet = () => { if (S && document.visibilityState === "visible") load().catch(() => {}) }
 setInterval(quiet, 30000); document.addEventListener("visibilitychange", quiet)
-if (who) load().catch((e) => { login(); toast(e.message) }); else login()
+const from = new URLSearchParams(location.search).get("open")
+if (from) history.replaceState(null, "", location.pathname + location.hash)
+if (who) load().then(() => { if (from && S) openFrom(from); bellCheck().catch(() => {}) }, (e) => { login(); toast(e.message) }); else login()
