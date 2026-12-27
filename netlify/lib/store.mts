@@ -9,7 +9,7 @@ export const byName = (n: unknown) => members().find((p) => p.name === String(n 
 export type Book = { id: string; title: string; author: string; publisher: string; series?: string; yes24?: number; r?: number; t?: number; h?: number; color?: string; off?: boolean }
 export type Comment = { id: string; by: Who; text: string; at: number }
 export type Req = { id: string; book: string; owner: Who; by: Who; status: "pending" | "lent" | "declined"; at: number; since?: number; event?: string; back?: string }
-export type Meet = { id: string; date: string; time?: string; title: string; by: Who; who: Who[] }
+export type Meet = { id: string; date: string; time?: string; title: string; by: Who; who: Who[]; auto?: boolean }
 
 export class Fail extends Error { constructor(public status: number, message: string) { super(message) } }
 const store = () => getStore({ name: "shelf-of-us", consistency: "strong" })

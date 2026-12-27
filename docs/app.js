@@ -75,6 +75,18 @@ const meetPicks = (list, fn, done) => h("div", { class: "picks" }, list.slice(0,
   const x = h("button", { class: "pick" }, h("b", {}, e.title), h("span", {}, dstr(e.date)))
   x.onclick = () => act(x, () => fn(e.id), done(e)); return x
 }))
+/** Not handed over yet: a day can still be set or changed. */
+const openDate = (r) => r.status === "pending" || booked(r) || !meet(r.event)
+/** Choose the day a book changes hands: a meet-up both go to, or any date, which then lands on the calendar. */
+function planner(r, close) {
+  const list = together(r.owner, r.by).filter((e) => e.id !== r.event), said = (d) => `${dstr(d)}에 주고받기로 했어요.`
+  const set = async (body) => { await api("POST", `requests/${r.id}/when`, body); close(); el.remove() }
+  const date = h("input", { class: "field", type: "date", required: true, min: S.today, "aria-label": "만나는 날짜" }), btn = h("button", { class: "btn" }, "이 날로 정하기")
+  const el = h("div", { class: "plan" }, h("p", {}, list.length ? "언제 만나서 주고받을까요?" : "만나는 날을 골라 주세요."),
+    list.length ? meetPicks(list, (event) => set({ event }), (e) => said(e.date)) : null,
+    h("form", { class: "edit", onsubmit: (e) => { e.preventDefault(); const d = date.value; act(btn, () => set({ date: d }), said(d)) } }, list.length ? h("p", { class: "hint" }, "다른 날이면 날짜를 직접 골라요. 달력에도 들어가요.") : h("p", { class: "hint" }, "달력에도 같이 들어가요."), h("div", { class: "btns" }, date, btn)))
+  return el
+}
 const lentOf = (id) => S.requests.find((r) => r.book === id && r.status === "lent")
 const pendingOf = (id) => S.requests.filter((r) => r.book === id && r.status === "pending")
 const isBlank = (im) => im.naturalWidth / im.naturalHeight === .7 // YES24's "이미지 준비중" picture
@@ -279,7 +291,7 @@ dlg.addEventListener("click", (e) => { if (e.target === dlg) { const r = dlg.get
 const post = (path, body) => () => api("POST", path, body ?? {})
 
 function openBook(id) {
-  let draft = "", editing = false, removing = false, stage
+  let draft = "", editing = false, removing = false, plan = false, stage
   open(function redraw() {
     if (view?.draw !== redraw) return // closed, or another window took over while saving
     const f = find(id); if (!f) return dlg.close()
@@ -288,10 +300,12 @@ function openBook(id) {
     const say = (kids, ...btns) => h("div", { class: "act" }, h("p", {}, kids), btns)
     const B = (label, cls, fn, done) => { const x = h("button", { class: `btn ${cls}` }, label); x.onclick = () => act(x, fn, done); return x }
     const acts = []
+    const toPlan = (r) => h("button", { class: "btn line", "aria-expanded": String(plan), onclick: () => { plan = !plan; redraw() } }, plan ? "닫기" : meet(r.event) ? "날짜 바꾸기" : "만나는 날 정하기")
     const e = meet(myReq?.event)
-    if (l && booked(l)) acts.push(say(`${start(l)}에 ${ga(name(l.by))} 빌려 가기로 했어요.`, mine || l.by === S.me ? B("약속 취소", "line", post(`requests/${l.id}/return`), "없던 일로 했어요.") : null))
-    else if (l) acts.push(say([h("b", {}, "대여 중"), h("br"), `${start(l)}부터 ${ga(name(l.by))} 읽고 있어요.`], mine ? B("돌려받았어요", "", post(`requests/${l.id}/return`), "책장에 다시 꽂았어요.") : l.by === S.me ? B("반납했어요", "", post(`requests/${l.id}/return`), "반납했어요.") : null))
-    if (l && !booked(l)) {
+    if (l && booked(l)) acts.push(say(`${start(l)}에 ${ga(name(l.by))} 빌려 가기로 했어요.`, mine || l.by === S.me ? toPlan(l) : null, mine || l.by === S.me ? B("약속 취소", "line", post(`requests/${l.id}/return`), "없던 일로 했어요.") : null))
+    else if (l) acts.push(say([h("b", {}, "대여 중"), h("br"), `${start(l)}부터 ${ga(name(l.by))} 읽고 있어요.`], mine ? B("돌려받았어요", "", post(`requests/${l.id}/return`), "책장에 다시 꽂았어요.") : l.by === S.me ? B("반납했어요", "", post(`requests/${l.id}/return`), "반납했어요.") : null, openDate(l) && (mine || l.by === S.me) ? toPlan(l) : null))
+    if (plan && l && openDate(l) && (mine || l.by === S.me)) acts.push(planner(l, () => { plan = false }))
+    else if (l && !booked(l)) {
       const back = meet(l.back), party = mine || l.by === S.me
       if (back) acts.push(say(back.date < S.today ? `${dstr(back.date)}에 돌려주기로 했는데 지났어요.` : `${dstr(back.date)}에 돌려주기로 했어요.`, party ? B("날짜 바꾸기", "line", post(`requests/${l.id}/back`, {})) : null))
       else if (party) acts.push(together(l.owner, l.by).length ? h("div", { class: "when" }, h("p", {}, l.by === S.me ? "언제 돌려줄까요?" : "언제 돌려받을까요?"), meetPicks(together(l.owner, l.by), (event) => api("POST", `requests/${l.id}/back`, { event }), (e) => `${dstr(e.date)}에 돌려주기로 했어요.`)) : null)
@@ -299,7 +313,7 @@ function openBook(id) {
     if (mine && !l) for (const r of waits) acts.push(say([ga(name(r.by)), meet(r.event) ? ` ${dstr(meet(r.event).date)}에 빌리고 싶대요.` : " 빌리고 싶대요."], B("빌려주기", "", post(`requests/${r.id}/accept`), lentMsg(r)), B("거절", "line", post(`requests/${r.id}/decline`), "거절했어요.")))
     if (!mine && !l) {
       if (b.off) acts.push(say("대여 불가로 해 둔 책이에요."))
-      else if (myReq?.status === "pending") acts.push(say(e ? `${dstr(e.date)}에 빌리겠다고 요청했어요.` : `${name(p.key)}에게 요청을 보냈어요.`, B("요청 취소", "line", post(`requests/${myReq.id}/cancel`), "요청을 취소했어요.")))
+      else if (myReq?.status === "pending") acts.push(say(e ? `${dstr(e.date)}에 빌리겠다고 요청했어요.` : `${name(p.key)}에게 요청을 보냈어요.`, toPlan(myReq), B("요청 취소", "line", post(`requests/${myReq.id}/cancel`), "요청을 취소했어요.")), plan ? planner(myReq, () => { plan = false }) : null)
       else {
         const no = myReq?.status === "declined" ? h("p", {}, `지난 요청은 ${ga(name(p.key))} 거절했어요.`) : null, sent = `${name(p.key)}에게 요청을 보냈어요.`
         acts.push(together(S.me, p.key).length
@@ -544,17 +558,19 @@ const openFrom = (to) => { if (to === "loans") openLoans(); else if (to === "cal
 if (canPush) navigator.serviceWorker.addEventListener("message", async (e) => { if (!who) return; await load().catch(() => {}); if (S && !dlg.querySelector(".edit")) openFrom(e.data?.open) })
 
 function openLoans() {
+  let plan = null
   open(function redraw() {
     dlg.setAttribute("aria-label", "대여 요청")
     const R = S.requests, me = S.me, B = (label, cls, r, what, done) => { const x = h("button", { class: `btn ${cls}` }, label); x.onclick = () => act(x, post(`requests/${r.id}/${what}`), done); return x }
-    const group = (title, items, line) => items.length ? [h("h3", {}, title), h("ul", { class: "list" }, items.map((r) => { const b = find(r.book)?.b; if (!b) return null; const [person, extra, ...btns] = line(r); return h("li", {}, tag(person), h("div", { class: "t" }, h("button", { onclick: () => openBook(b.id) }, b.title), extra ? h("div", { class: "hint" }, extra) : null), btns) }))] : null
+    const group = (title, items, line) => items.length ? [h("h3", {}, title), h("ul", { class: "list" }, items.map((r) => { const b = find(r.book)?.b; if (!b) return null; const [person, extra, ...btns] = line(r); return h("li", {}, tag(person), h("div", { class: "t" }, h("button", { onclick: () => openBook(b.id) }, b.title), extra ? h("div", { class: "hint" }, extra) : null), btns, plan === r.id ? planner(r, () => { plan = null }) : null) }))] : null
+    const D = (r) => openDate(r) ? h("button", { class: "btn line", "aria-expanded": String(plan === r.id), onclick: () => { plan = plan === r.id ? null : r.id; redraw() } }, plan === r.id ? "닫기" : meet(r.event) ? "날짜 바꾸기" : "날짜 정하기") : null
     const span = (r) => { const b = meet(r.back); return `${start(r)}부터${b ? `, ${dstr(b.date)}에 ${b.date < S.today ? "돌려주기로 했는데 지났어요" : "돌려주기로 함"}` : ""}` }
     const parts = [
       group("받은 요청", R.filter((r) => r.owner === me && r.status === "pending"), (r) => [r.by, lentOf(r.book) ? `지금은 ${ga(name(lentOf(r.book).by))} 읽는 중` : meet(r.event) ? `${dstr(meet(r.event).date)}, ${meet(r.event).title} 때` : `${day(r.at)} 요청`, lentOf(r.book) ? null : B("빌려주기", "", r, "accept", lentMsg(r)), B("거절", "line", r, "decline", "거절했어요.")]),
-      group("보낸 요청", R.filter((r) => r.by === me && r.status !== "lent"), (r) => [r.owner, r.status === "declined" ? "이번에는 빌리기 어렵대요" : `${meet(r.event) ? `${dstr(meet(r.event).date)}에 빌리기` : `${day(r.at)} 요청`}, 답 기다리는 중`, B(r.status === "declined" ? "확인" : "요청 취소", "line", r, "cancel")]),
-      group("빌리기로 한 책", R.filter((r) => (r.by === me || r.owner === me) && r.status === "lent" && booked(r)), (r) => [r.by === me ? r.owner : r.by, `${start(r)}에 ${r.by === me ? "빌려 오기" : "빌려주기"}`, B("약속 취소", "line", r, "return", "없던 일로 했어요.")]),
-      group("빌려온 책", R.filter((r) => r.by === me && r.status === "lent" && !booked(r)), (r) => [r.owner, span(r), B("반납했어요", "line", r, "return", "반납했어요.")]),
-      group("빌려준 책", R.filter((r) => r.owner === me && r.status === "lent" && !booked(r)), (r) => [r.by, span(r), B("돌려받았어요", "line", r, "return", "책장에 다시 꽂았어요.")]),
+      group("보낸 요청", R.filter((r) => r.by === me && r.status !== "lent"), (r) => [r.owner, r.status === "declined" ? "이번에는 빌리기 어렵대요" : `${meet(r.event) ? `${dstr(meet(r.event).date)}에 빌리기` : `${day(r.at)} 요청`}, 답 기다리는 중`, r.status === "pending" ? D(r) : null, B(r.status === "declined" ? "확인" : "요청 취소", "line", r, "cancel")]),
+      group("빌리기로 한 책", R.filter((r) => (r.by === me || r.owner === me) && r.status === "lent" && booked(r)), (r) => [r.by === me ? r.owner : r.by, `${start(r)}에 ${r.by === me ? "빌려 오기" : "빌려주기"}`, D(r), B("약속 취소", "line", r, "return", "없던 일로 했어요.")]),
+      group("빌려온 책", R.filter((r) => r.by === me && r.status === "lent" && !booked(r)), (r) => [r.owner, span(r), D(r), B("반납했어요", "line", r, "return", "반납했어요.")]),
+      group("빌려준 책", R.filter((r) => r.owner === me && r.status === "lent" && !booked(r)), (r) => [r.by, span(r), D(r), B("돌려받았어요", "line", r, "return", "책장에 다시 꽂았어요.")]),
     ].filter(Boolean)
     dlg.replaceChildren(closeBtn(), h("div", { class: "pane" }, h("h2", {}, "대여 요청"), parts.length ? parts : h("p", { class: "hint" }, "오간 요청이 없어요. 친구 책장에서 책을 눌러 빌려달라고 해 보세요."), bell(redraw)))
   })

@@ -38,6 +38,33 @@ const release = (m: Meet, who: Who[]) => editReqs((rs) => { for (const r of rs) 
   if (r.back === m.id) delete r.back
 } })
 
+/** Whether this person may set the day a book is handed over: the asker while waiting, either side once agreed. */
+const canPlan = (r: Req, me: Who) => (r.status === "pending" ? r.by === me : r.status === "lent" && (r.by === me || r.owner === me))
+/** The meet-up for handing over a book: one from the calendar, or a date, which adds a meet-up unless the two already meet that day. */
+async function handover(id: string, me: Who, body: any) {
+  const [reqs, meets] = await Promise.all([read<Req[]>("requests", []), read<Meet[]>("events", [])])
+  const r = reqs.find((r) => r.id === id), old = meets.find((m) => m.id === r?.event)
+  if (!r) throw new Fail(404, "이미 정리된 요청이에요.")
+  if (!canPlan(r, me) || (r.status === "lent" && old && old.date < today())) throw new Fail(409, "이미 주고받은 책이에요.")
+  let m: Meet | undefined
+  if (body.event) { const e = await meetId(body.event, r.owner, r.by); m = meets.find((x) => x.id === e) }
+  else {
+    const next = meetFields({ title: "책 주고받기", date: body.date, who: [r.owner, r.by] })
+    if (next.date < today()) throw new Fail(400, "이미 지난 날짜예요.")
+    m = meets.find((x) => x.date === next.date && x.who.includes(r.owner) && x.who.includes(r.by))
+    if (!m) { const made: Meet = { id: uid(), ...next, by: me, auto: true }; await editMeets((all) => { if (all.length >= 1000) throw new Fail(400, "약속이 너무 많아요."); if (!all.some((x) => x.id === made.id)) all.push(made) }); m = made }
+  }
+  if (!m) throw new Fail(404, "그 약속은 달력에서 지워졌어요.")
+  const back = meets.find((x) => x.id === r.back)
+  return { id: m.id, date: m.date, was: old, drop: back && back.date <= m.date ? back.id : undefined } // a return day before the hand-over makes no sense
+}
+
+/** A meet-up that was only made for a hand-over leaves the calendar once no book is tied to it. */
+async function tidy(m: Meet | undefined) {
+  if (!m?.auto || (await read<Req[]>("requests", [])).some((r) => r.event === m.id || r.back === m.id)) return
+  await editMeets((all) => { const i = all.findIndex((x) => x.id === m.id && x.auto); if (i >= 0) all.splice(i, 1) })
+}
+
 async function find(id: string) {
   for (const p of members()) {
     const book = (await shelf(p.key)).find((b) => b.id === id)
@@ -153,7 +180,7 @@ async function route(req: Request): Promise<unknown> {
     }
     if (req.method === "PATCH" && b) {
       const next = meetFields(body), old = (await read<Meet[]>("events", [])).find((m) => m.id === b)
-      await editMeets((all) => { const m = all.find((m) => m.id === b); if (!m) throw new Fail(404, "이미 지워진 약속이에요."); Object.assign(m, next) })
+      await editMeets((all) => { const m = all.find((m) => m.id === b); if (!m) throw new Fail(404, "이미 지워진 약속이에요."); Object.assign(m, next); delete m.auto })
       if (old?.who.some((k) => !next.who.includes(k))) await release(old, next.who)
       return { ok: true }
     }
@@ -217,6 +244,7 @@ async function route(req: Request): Promise<unknown> {
   if (req.method === "POST" && a === "requests" && b) {
     const loan = c === "back" ? (await read<Req[]>("requests", [])).find((r) => r.id === b) : undefined
     const back = loan ? await meetId(body.event, loan.owner, loan.by) : undefined
+    const day = c === "when" ? await handover(b, me, body) : undefined
     const answered = await editReqs((rs) => {
       const i = rs.findIndex((r) => r.id === b), r = rs[i]
       if (!r) throw new Fail(404, "이미 정리된 요청이에요.")
@@ -227,10 +255,17 @@ async function route(req: Request): Promise<unknown> {
       } else if (c === "decline" && own && r.status === "pending") r.status = "declined"
       else if (c === "cancel" && mine && r.status !== "lent") rs.splice(i, 1)
       else if (c === "back" && (mine || own) && r.status === "lent") r.back = back
+      else if (day && canPlan(r, me)) { r.event = day.id; if (day.drop && r.back === day.drop) delete r.back }
       else if (c === "return" && (mine || own) && r.status === "lent") rs.splice(i, 1)
       else throw new Fail(409, "그 사이 상태가 바뀌었어요.")
       return { ...r }
     })
+    if (day && day.was?.id !== day.id) await tidy(day.was)
+    if ((c === "cancel" || c === "return") && answered.event) await tidy((await read<Meet[]>("events", [])).find((m) => m.id === answered.event && m.date > today()))
+    if (day) {
+      const other = answered.by === me ? answered.owner : answered.by, book = (await shelf(answered.owner)).find((x) => x.id === answered.book)
+      if (book) await send(other, { title: "책 주고받는 날이 정해졌어요", body: `${called(me)} 《${book.title}》 책 주고받는 날을 ${dated(day.date)}로 정했어요.`, open: "loans", tag: `when-${book.id}` })
+    }
     if (c === "accept" || c === "decline") {
       const book = (await shelf(me)).find((x) => x.id === answered.book), when = answered.event && (await read<Meet[]>("events", [])).find((m) => m.id === answered.event)
       if (book) await send(answered.by, c === "accept"
